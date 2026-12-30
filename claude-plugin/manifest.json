@@ -1,0 +1,44 @@
+{
+  "manifest_version": "0.3",
+  "name": "bookbuddy",
+  "display_name": "BookBuddy",
+  "version": "0.1.0",
+  "description": "Discuss a book with Claude while you're still reading it. Claude can only look up the part you've read.",
+  "long_description": "Tell Claude which book you're reading and how far you are. BookBuddy lets it search only up to that point, so later chapters are never sent.\n\nIt reads EPUB and TXT files from the folder you choose. The passages Claude looks up are sent to Claude as part of your conversation; the rest of the book stays on your computer.",
+  "author": { "name": "HValyn", "url": "https://github.com/HValyn" },
+  "repository": { "type": "git", "url": "https://github.com/HValyn/BookBuddy.git" },
+  "homepage": "https://github.com/HValyn/BookBuddy",
+  "support": "https://github.com/HValyn/BookBuddy/issues",
+  "icon": "icon.png",
+  "license": "MIT",
+  "keywords": ["books", "reading", "epub", "spoiler-free"],
+  "server": {
+    "type": "node",
+    "entry_point": "server.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server.js"],
+      "env": { "BOOKS_FOLDER": "${user_config.books_folder}" }
+    }
+  },
+  "tools": [
+    { "name": "list_books", "description": "Lists the books in your books folder." },
+    { "name": "get_place", "description": "Tells how far you have read in a book." },
+    { "name": "set_place", "description": "Saves how far you have read." },
+    { "name": "search_book", "description": "Finds passages in the part you have read." },
+    { "name": "read_recent", "description": "Returns the text just before your place." }
+  ],
+  "user_config": {
+    "books_folder": {
+      "type": "directory",
+      "title": "Books folder",
+      "description": "The folder with your EPUB and TXT books. BookBuddy reads books only from here.",
+      "required": true,
+      "default": "${HOME}/Books"
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin", "win32"],
+    "runtimes": { "node": ">=18.0.0" }
+  }
+}

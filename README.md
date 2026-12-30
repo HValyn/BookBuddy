@@ -19,6 +19,10 @@ Your place moves when you read on to the next page. Jumping ahead doesn't move i
 
 **What it can't prevent:** an AI may remember a famous book from its training. Book Buddy tells it not to use that, and repeats this beside every question, but a small model can still slip.
 
+## Use it with Claude
+
+There is also a [version for Claude](claude-plugin/README.md), for Claude Code, and for the Claude desktop app on Mac and Windows. It hides later chapters in the same way, but the passages it looks up are sent to Claude instead of staying on your computer.
+
 ## Features
 
 - Opens PDF, EPUB, MOBI and TXT files
@@ -57,6 +61,7 @@ The first run downloads a small embedding model (about 90 MB). After that, answe
 | `src/vector_store.py` | Stores passages in ChromaDB and searches up to a page |
 | `src/rag_engine.py` | Builds what the AI is sent |
 | `src/ollama_client.py` | Talks to Ollama |
+| `claude-plugin/` | The separate version for Claude, in JavaScript |
 
 Run the tests with:
 

@@ -1,0 +1,25 @@
+name: Release the Claude extension
+
+# Runs when a tag such as claude-v0.1.0 is pushed.
+on:
+  push:
+    tags: ["claude-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: node --test tests/claude/*.test.js
+      - name: Check that the tag matches the version
+        run: test "$GITHUB_REF_NAME" = "claude-v$(node -p 'require("./claude-plugin/manifest.json").version')"
+      - run: npx -y @anthropic-ai/mcpb@2.1.2 pack claude-plugin bookbuddy.mcpb
+      - run: gh release create "$GITHUB_REF_NAME" bookbuddy.mcpb --title "BookBuddy for Claude ${GITHUB_REF_NAME#claude-v}" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

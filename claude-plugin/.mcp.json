@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "bookbuddy": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/server.js"],
+      "env": { "BOOKS_FOLDER": "${user_config.books_folder}" }
+    }
+  }
+}

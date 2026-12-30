@@ -1,0 +1,12 @@
+{
+  "name": "bookbuddy",
+  "description": "Discuss a book with Claude without spoilers.",
+  "owner": { "name": "HValyn", "url": "https://github.com/HValyn" },
+  "plugins": [
+    {
+      "name": "bookbuddy",
+      "source": "./claude-plugin",
+      "description": "Discuss a book with Claude while you're still reading it. Claude can only look up the part you've read."
+    }
+  ]
+}

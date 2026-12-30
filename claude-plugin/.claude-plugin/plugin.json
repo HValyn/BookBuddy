@@ -1,0 +1,19 @@
+{
+  "name": "bookbuddy",
+  "displayName": "BookBuddy",
+  "version": "0.1.0",
+  "description": "Discuss a book with Claude while you're still reading it. Claude can only look up the part you've read.",
+  "author": { "name": "HValyn", "url": "https://github.com/HValyn" },
+  "homepage": "https://github.com/HValyn/BookBuddy",
+  "repository": "https://github.com/HValyn/BookBuddy",
+  "license": "MIT",
+  "keywords": ["books", "reading", "epub", "spoiler-free"],
+  "userConfig": {
+    "books_folder": {
+      "type": "directory",
+      "title": "Books folder",
+      "description": "The folder with your EPUB and TXT books. BookBuddy reads books only from here.",
+      "default": "~/Books"
+    }
+  }
+}
