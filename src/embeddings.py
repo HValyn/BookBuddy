@@ -4,7 +4,6 @@ Generates embeddings using sentence-transformers for local processing.
 """
 
 from typing import List
-from sentence_transformers import SentenceTransformer
 
 
 class EmbeddingGenerator:
@@ -17,6 +16,9 @@ class EmbeddingGenerator:
         Args:
             model_name: Name of the sentence-transformer model
         """
+        # Imported here because it is slow to load, and the tests do without it.
+        from sentence_transformers import SentenceTransformer
+
         self.model = SentenceTransformer(model_name)
         self.model_name = model_name
     

@@ -1,122 +1,71 @@
-"""
-Text Processor Module
-Handles text chunking and preprocessing for RAG.
+"""Splits a book into reading pages, and each page into passages for search.
+
+Passages never cross a page boundary. That is what makes the spoiler limit exact: a passage
+tagged with page 12 holds nothing from page 13.
 """
 
 import re
-from typing import List
+from typing import Dict, List
+
+PAGE_SIZE = 2000
+PASSAGE_SIZE = 700
+PASSAGE_OVERLAP = 120
+
+SENTENCE_END = re.compile(r"[.!?…۔؟।。！？][\"'”’»)\]]*\s+")
 
 
-def preprocess_text(text: str) -> str:
-    """
-    Clean and normalize text.
-    
-    Args:
-        text: Raw text content
-        
-    Returns:
-        Cleaned text
-    """
-    # Remove excessive whitespace
-    text = re.sub(r'\s+', ' ', text)
-    
-    # Remove special characters but keep punctuation
-    text = re.sub(r'[^\w\s.,!?;:\'"()-]', '', text)
-    
-    # Normalize line breaks
-    text = text.replace('\r\n', '\n').replace('\r', '\n')
-    
-    return text.strip()
+def clean_text(text: str) -> str:
+    """Tidy spacing. Every other character is kept, and blank lines still separate paragraphs."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
+    text = re.sub(r"[^\S\n]+", " ", text)
+    text = re.sub(r" ?\n ?", "\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
-def chunk_text(
-    text: str,
-    chunk_size: int = 1000,
-    chunk_overlap: int = 200
-) -> List[str]:
-    """
-    Split text into overlapping chunks.
-    
-    Args:
-        text: Text to split
-        chunk_size: Maximum characters per chunk
-        chunk_overlap: Number of overlapping characters between chunks
-        
-    Returns:
-        List of text chunks
-    """
-    if not text:
-        return []
-    
-    # Preprocess first
-    text = preprocess_text(text)
-    
-    chunks = []
-    start = 0
-    text_length = len(text)
-    
-    while start < text_length:
-        end = start + chunk_size
-        
-        # Try to break at sentence boundary
-        if end < text_length:
-            # Look for sentence endings near the chunk boundary
-            search_start = max(start + chunk_size - 100, start)
-            search_end = min(start + chunk_size + 100, text_length)
-            search_text = text[search_start:search_end]
-            
-            # Find the best break point
-            best_break = None
-            for pattern in ['. ', '! ', '? ', '\n']:
-                pos = search_text.rfind(pattern)
-                if pos != -1:
-                    actual_pos = search_start + pos + len(pattern)
-                    if best_break is None or actual_pos > best_break:
-                        best_break = actual_pos
-            
-            if best_break and best_break > start:
-                end = best_break
-        
-        chunk = text[start:end].strip()
-        if chunk:
-            chunks.append(chunk)
-        
-        # Move start position with overlap
-        start = end - chunk_overlap
-        if start >= text_length:
-            break
-    
-    return chunks
+def _cut_point(text: str, start: int, size: int) -> int:
+    """Where to end a piece that starts at `start`: the last good break in its second half."""
+    end = start + size
+    if end >= len(text):
+        return len(text)
+    earliest = start + size // 2
+    paragraph = text.rfind("\n\n", earliest, end)
+    if paragraph != -1:
+        return paragraph + 2
+    sentences = [m.end() for m in SENTENCE_END.finditer(text, earliest, end)]
+    if sentences:
+        return sentences[-1]
+    space = text.rfind(" ", earliest, end)
+    return space + 1 if space != -1 else end
 
 
-def create_chunks_with_metadata(
-    text: str,
-    source: str,
-    chunk_size: int = 1000,
-    chunk_overlap: int = 200
-) -> List[dict]:
-    """
-    Create chunks with metadata for vector store.
-    
-    Args:
-        text: Text to split
-        source: Source filename or identifier
-        chunk_size: Maximum characters per chunk
-        chunk_overlap: Number of overlapping characters
-        
-    Returns:
-        List of dicts with 'text' and 'metadata' keys
-    """
-    chunks = chunk_text(text, chunk_size, chunk_overlap)
-    
+def split_pages(text: str, size: int = PAGE_SIZE) -> List[str]:
+    text = clean_text(text)
+    pages, start = [], 0
+    while start < len(text):
+        end = _cut_point(text, start, size)
+        page = text[start:end].strip()
+        if page:
+            pages.append(page)
+        start = end
+    return pages
+
+
+def split_passages(page: str, size: int = PASSAGE_SIZE, overlap: int = PASSAGE_OVERLAP) -> List[str]:
+    passages, start = [], 0
+    while True:
+        end = _cut_point(page, start, size)
+        passages.append(page[start:end].strip())
+        if end == len(page):
+            return passages
+        # Step back a little so an idea split across two passages is whole in one of them.
+        back = page.find(" ", end - overlap, end)
+        start = back + 1 if back != -1 else end
+
+
+def make_passages(pages: List[str]) -> List[Dict]:
+    """Every passage in the book, each with the 1-based number of the page it came from."""
     return [
-        {
-            'text': chunk,
-            'metadata': {
-                'source': source,
-                'chunk_index': i,
-                'total_chunks': len(chunks)
-            }
-        }
-        for i, chunk in enumerate(chunks)
+        {"text": passage, "page": number}
+        for number, page in enumerate(pages, 1)
+        for passage in split_passages(page)
     ]

@@ -1,0 +1,6 @@
+[server]
+# The watcher fills the log with harmless errors from the transformers package.
+fileWatcherType = "none"
+
+[browser]
+gatherUsageStats = false

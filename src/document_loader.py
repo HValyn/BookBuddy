@@ -1,112 +1,86 @@
-"""
-Document Loader Module
-Handles loading and extracting text from PDF, EPUB, and MOBI files.
-"""
+"""Reads the text of a book from a PDF, EPUB, MOBI or TXT file."""
 
 import os
-from typing import Optional
-from pypdf import PdfReader
+import re
+import shutil
+import tempfile
+
 import ebooklib
+from bs4 import BeautifulSoup, NavigableString
 from ebooklib import epub
-from bs4 import BeautifulSoup
+from pypdf import PdfReader
+
+SUPPORTED_TYPES = ["pdf", "epub", "mobi", "txt"]
+
+BLOCK_TAGS = ["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "section", "tr", "pre", "hr"]
 
 
-def load_pdf(file_path: str) -> str:
-    """Extract text from a PDF file."""
-    reader = PdfReader(file_path)
-    text_parts = []
-    for page in reader.pages:
-        text = page.extract_text()
-        if text:
-            text_parts.append(text)
-    return "\n\n".join(text_parts)
+def _unwrap(text: str) -> str:
+    """Join lines that were only broken to fit the page; blank lines still separate paragraphs."""
+    return re.sub(r"(?<!\n)\n(?!\n)", " ", text.replace("\r\n", "\n"))
 
 
-def load_epub(file_path: str) -> str:
-    """Extract text from an EPUB file."""
-    book = epub.read_epub(file_path)
-    text_parts = []
-    
-    for item in book.get_items():
-        if item.get_type() == ebooklib.ITEM_DOCUMENT:
-            content = item.get_content().decode('utf-8', errors='ignore')
-            soup = BeautifulSoup(content, 'html.parser')
-            text = soup.get_text(separator='\n')
-            if text.strip():
-                text_parts.append(text.strip())
-    
-    return "\n\n".join(text_parts)
+def html_to_text(html) -> str:
+    """Text of an HTML page, with a blank line between paragraphs and none inside them."""
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "head"]):
+        tag.decompose()
+    for string in soup.find_all(string=lambda s: type(s) is NavigableString):  # not comments
+        string.replace_with(re.sub(r"\s+", " ", string))
+    for tag in soup.find_all("br"):
+        tag.replace_with("\n")
+    for tag in soup.find_all(BLOCK_TAGS):
+        tag.insert_before("\n\n")
+        tag.insert_after("\n\n")
+    return soup.get_text().strip()
 
 
-def load_mobi(file_path: str) -> str:
-    """Extract text from a MOBI file."""
+def load_pdf(path: str) -> str:
+    texts = (page.extract_text() or "" for page in PdfReader(path).pages)
+    return _unwrap("\n\n".join(t.strip() for t in texts if t.strip()))
+
+
+def load_epub(path: str) -> str:
+    book = epub.read_epub(path)
+    parts = []
+    # The spine is the reading order. The file list is not: it can put the last chapter first.
+    for item_id, _ in book.spine:
+        item = book.get_item_with_id(item_id)
+        if item is not None and item.get_type() == ebooklib.ITEM_DOCUMENT:
+            parts.append(html_to_text(item.get_content()))
+    return "\n\n".join(p for p in parts if p)
+
+
+def load_mobi(path: str) -> str:
+    import mobi
+
+    folder, extracted = mobi.extract(path)
     try:
-        import mobi
-        tempdir, extracted_file = mobi.extract(file_path)
-        
-        # Find the HTML file in extracted content
-        html_file = None
-        for root, dirs, files in os.walk(tempdir):
-            for f in files:
-                if f.endswith('.html') or f.endswith('.htm'):
-                    html_file = os.path.join(root, f)
-                    break
-            if html_file:
-                break
-        
-        if html_file:
-            with open(html_file, 'r', encoding='utf-8', errors='ignore') as f:
-                soup = BeautifulSoup(f.read(), 'html.parser')
-                return soup.get_text(separator='\n')
-        
-        return ""
-    except Exception as e:
-        raise ValueError(f"Failed to load MOBI file: {e}")
-
-
-def load_document(file_path: str) -> str:
-    """
-    Load a document based on its file extension.
-    
-    Args:
-        file_path: Path to the document file
-        
-    Returns:
-        Extracted text content
-        
-    Raises:
-        ValueError: If file type is not supported
-    """
-    ext = os.path.splitext(file_path)[1].lower()
-    
-    if ext == '.pdf':
-        return load_pdf(file_path)
-    elif ext == '.epub':
-        return load_epub(file_path)
-    elif ext == '.mobi':
-        return load_mobi(file_path)
-    else:
-        raise ValueError(f"Unsupported file type: {ext}")
-
-
-def load_from_bytes(file_bytes: bytes, filename: str, temp_dir: str = "/tmp") -> str:
-    """
-    Load a document from bytes (for Streamlit file uploads).
-    
-    Args:
-        file_bytes: The file content as bytes
-        filename: Original filename (used to determine type)
-        temp_dir: Directory to temporarily save the file
-        
-    Returns:
-        Extracted text content
-    """
-    temp_path = os.path.join(temp_dir, filename)
-    
-    try:
-        with open(temp_path, 'wb') as f:
-            f.write(file_bytes)
-        return load_document(temp_path)
+        if extracted.endswith(".epub"):
+            return load_epub(extracted)
+        if extracted.endswith(".pdf"):
+            return load_pdf(extracted)
+        with open(extracted, "rb") as f:
+            return html_to_text(f.read())
     finally:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def load_txt(path: str) -> str:
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+        return _unwrap(f.read())
+
+
+LOADERS = {"pdf": load_pdf, "epub": load_epub, "mobi": load_mobi, "txt": load_txt}
+
+
+def load_from_bytes(data: bytes, filename: str) -> str:
+    """Text of an uploaded book. Raises ValueError for a file type that isn't supported."""
+    kind = os.path.splitext(filename)[1].lower().lstrip(".")
+    if kind not in LOADERS:
+        raise ValueError(f"Unsupported file type: {kind or filename}")
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, f"book.{kind}")
+        with open(path, "wb") as f:
+            f.write(data)
+        return LOADERS[kind](path)

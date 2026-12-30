@@ -3,12 +3,15 @@ Book Chat Application
 A Streamlit app for reading books and discussing them with an LLM buddy.
 """
 
+import html
 import os
+
 import streamlit as st
-from src.document_loader import load_from_bytes
-from src.text_processor import create_chunks_with_metadata, chunk_text
-from src.vector_store import VectorStore
+
+from src.document_loader import SUPPORTED_TYPES, load_from_bytes
 from src.rag_engine import RAGEngine
+from src.text_processor import make_passages, split_pages
+from src.vector_store import VectorStore, book_id_for
 
 
 # Page configuration
@@ -16,7 +19,7 @@ st.set_page_config(
     page_title="Book Buddy",
     page_icon="📖",
     layout="wide",
-    initial_sidebar_state="collapsed"
+    initial_sidebar_state="expanded"
 )
 
 # Warm, book-friendly color scheme
@@ -198,6 +201,14 @@ st.markdown("""
         border-bottom: 2px solid #d4a574;
     }
     
+    [data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {
+        color: #f5e6d3 !important;
+    }
+    
+    .block-container {
+        padding-top: 2.5rem;
+    }
+    
     /* Welcome message */
     .welcome-box {
         background: linear-gradient(135deg, #fffef9 0%, #f5f1eb 100%);
@@ -229,238 +240,163 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
+@st.cache_resource(show_spinner="Getting your Book Buddy ready...")
+def get_engine() -> RAGEngine:
+    """One search index and embedding model, shared by every browser tab."""
+    return RAGEngine(VectorStore())
+
+
 def init_session_state():
-    """Initialize session state variables."""
-    if 'messages' not in st.session_state:
-        st.session_state.messages = []
-    if 'vector_store' not in st.session_state:
-        st.session_state.vector_store = VectorStore()
-    if 'rag_engine' not in st.session_state:
-        st.session_state.rag_engine = RAGEngine(
-            vector_store=st.session_state.vector_store
-        )
-    if 'current_book' not in st.session_state:
-        st.session_state.current_book = None
-    if 'book_loaded' not in st.session_state:
-        st.session_state.book_loaded = False
-    if 'selected_model' not in st.session_state:
-        st.session_state.selected_model = None
-    if 'book_text' not in st.session_state:
-        st.session_state.book_text = ""
-    if 'book_pages' not in st.session_state:
-        st.session_state.book_pages = []
-    if 'current_page' not in st.session_state:
-        st.session_state.current_page = 0
+    defaults = {
+        "messages": [],        # each: role, content, and the place it was written at
+        "book_id": None,
+        "book_title": "",
+        "book_pages": [],
+        "current_page": 1,     # the page on screen
+        "place": 1,            # the last page read: the AI never gets anything past it
+        "selected_model": None,
+    }
+    for key, value in defaults.items():
+        st.session_state.setdefault(key, value)
 
 
-def process_uploaded_file(uploaded_file) -> bool:
-    """Process an uploaded book file."""
+def open_book(uploaded_file) -> bool:
+    """Read and index an uploaded book. Shows an error and returns False if that fails."""
+    data = uploaded_file.getvalue()
     try:
         with st.spinner("📖 Reading your book..."):
-            # Load document
-            text = load_from_bytes(
-                file_bytes=uploaded_file.getvalue(),
-                filename=uploaded_file.name
-            )
-            
-            if not text.strip():
-                st.error("Could not extract text from the file.")
-                return False
-            
-            # Store full text for reading
-            st.session_state.book_text = text
-            
-            # Split into pages (roughly 2000 chars per page for readability)
-            st.session_state.book_pages = chunk_text(text, chunk_size=2000, chunk_overlap=0)
-            st.session_state.current_page = 0
-            
-            # Create chunks for RAG
-            book_name = os.path.splitext(uploaded_file.name)[0]
-            chunks = create_chunks_with_metadata(text, source=book_name)
-            
-            if not chunks:
-                st.error("Could not process the book content.")
-                return False
-            
-            # Add to vector store
-            with st.spinner(f"🔍 Indexing {len(chunks)} passages..."):
-                st.session_state.vector_store.add_documents(chunks, book_name)
-            
-            # Update state
-            st.session_state.current_book = book_name
-            st.session_state.rag_engine.set_book(book_name)
-            st.session_state.book_loaded = True
-            st.session_state.messages = []
-            
-            return True
-            
+            pages = split_pages(load_from_bytes(data, uploaded_file.name))
+        if not pages:
+            st.error("No text found in this file. Scanned books without a text layer can't be read.")
+            return False
+        with st.spinner("🔍 Indexing. A long book can take a minute..."):
+            get_engine().vector_store.add_book(book_id_for(data), make_passages(pages))
     except Exception as e:
-        st.error(f"Error: {str(e)}")
+        st.error(f"Couldn't open this book: {e}")
         return False
+    st.session_state.update(
+        book_id=book_id_for(data),
+        book_title=os.path.splitext(uploaded_file.name)[0],
+        book_pages=pages,
+        current_page=1,
+        place=1,
+        messages=[],
+    )
+    return True
+
+
+def close_book():
+    get_engine().vector_store.delete_book(st.session_state.book_id)
+    st.session_state.update(book_id=None, book_title="", book_pages=[], messages=[])
+
+
+def turn_page():
+    """Next page. Reading on from your place moves your place; reading on after a jump does not."""
+    state = st.session_state
+    if state.current_page == state.place:
+        state.place += 1
+    state.current_page += 1
+
+
+def show_page(number: int):
+    st.session_state.current_page = number
+
+
+def set_place():
+    st.session_state.place = st.session_state.current_page
 
 
 def render_sidebar():
-    """Render the sidebar with controls."""
+    engine = get_engine()
     with st.sidebar:
         st.markdown("### 📚 Book Buddy")
         st.markdown("---")
-        
-        # Ollama status
-        ollama_available = st.session_state.rag_engine.is_ollama_available()
-        
-        if ollama_available:
+
+        if engine.is_ollama_available():
             st.success("✅ Ollama connected")
-            models = st.session_state.rag_engine.get_available_models()
+            models = engine.get_available_models()
             if models:
-                selected = st.selectbox(
-                    "AI Model",
-                    models,
-                    index=0 if not st.session_state.selected_model else 
-                          models.index(st.session_state.selected_model) if st.session_state.selected_model in models else 0
+                chosen = st.session_state.selected_model
+                st.session_state.selected_model = st.selectbox(
+                    "AI model", models, index=models.index(chosen) if chosen in models else 0
                 )
-                st.session_state.selected_model = selected
             else:
-                st.warning("No models found")
+                st.warning("No models found. Get one with `ollama pull gemma3:4b`.")
         else:
-            st.error("❌ Ollama offline")
+            st.error("❌ Ollama is not running")
             st.code("ollama serve", language="bash")
-        
+
         st.markdown("---")
-        st.markdown("### 📄 Load Book")
-        
-        uploaded_file = st.file_uploader(
-            "Choose file",
-            type=['pdf', 'epub', 'mobi'],
-            label_visibility="collapsed"
-        )
-        
-        if uploaded_file:
-            if st.button("📖 Open Book", use_container_width=True):
-                if process_uploaded_file(uploaded_file):
-                    st.success(f"✅ Loaded!")
-                    st.rerun()
-        
-        if st.session_state.book_loaded:
-            st.markdown("---")
-            st.markdown(f"**📖 {st.session_state.current_book}**")
-            st.caption(f"{len(st.session_state.book_pages)} pages")
-            
-            if st.button("🗑️ Close Book", use_container_width=True):
-                st.session_state.vector_store.delete_book(st.session_state.current_book)
-                st.session_state.current_book = None
-                st.session_state.book_loaded = False
-                st.session_state.book_text = ""
-                st.session_state.book_pages = []
-                st.session_state.messages = []
+        st.markdown("### 📄 Load a book")
+        uploaded_file = st.file_uploader("Choose a file", type=SUPPORTED_TYPES, label_visibility="collapsed")
+        if uploaded_file and st.button("📖 Open book", width="stretch"):
+            if open_book(uploaded_file):
                 st.rerun()
+
+        if st.session_state.book_id:
+            st.markdown("---")
+            st.markdown(f"**📖 {st.session_state.book_title}**")
+            st.caption(f"{len(st.session_state.book_pages)} pages")
+            st.button("🗑️ Close book", width="stretch", on_click=close_book)
 
 
 def render_book_reader():
-    """Render the book reading panel."""
-    st.markdown('<div class="book-title">📖 ' + st.session_state.current_book + '</div>', unsafe_allow_html=True)
-    
-    pages = st.session_state.book_pages
-    current = st.session_state.current_page
-    total = len(pages)
-    
-    # Page navigation
-    col1, col2, col3, col4, col5 = st.columns([1, 1, 2, 1, 1])
-    
-    with col1:
-        if st.button("⏮️", disabled=current == 0, use_container_width=True):
-            st.session_state.current_page = 0
-            st.rerun()
-    
-    with col2:
-        if st.button("◀️", disabled=current == 0, use_container_width=True):
-            st.session_state.current_page = max(0, current - 1)
-            st.rerun()
-    
-    with col3:
-        # Page selector
-        page_num = st.selectbox(
-            "Page",
-            range(1, total + 1),
-            index=current,
-            label_visibility="collapsed"
-        )
-        if page_num - 1 != current:
-            st.session_state.current_page = page_num - 1
-            st.rerun()
-    
-    with col4:
-        if st.button("▶️", disabled=current >= total - 1, use_container_width=True):
-            st.session_state.current_page = min(total - 1, current + 1)
-            st.rerun()
-    
-    with col5:
-        if st.button("⏭️", disabled=current >= total - 1, use_container_width=True):
-            st.session_state.current_page = total - 1
-            st.rerun()
-    
-    st.caption(f"Page {current + 1} of {total}")
-    
-    # Book content
-    if pages:
-        content = pages[current]
-        # Format paragraphs
-        paragraphs = content.split('\n')
-        formatted = '<br><br>'.join(p.strip() for p in paragraphs if p.strip())
-        st.markdown(
-            f'<div class="book-reader">{formatted}</div>',
-            unsafe_allow_html=True
-        )
+    state = st.session_state
+    pages, current, total = state.book_pages, state.current_page, len(state.book_pages)
+    st.markdown(f'<div class="book-title">📖 {html.escape(state.book_title)}</div>', unsafe_allow_html=True)
+
+    first, back, jump, forward = st.columns([1, 1, 3, 1])
+    first.button("⏮️", help="First page", disabled=current == 1, width="stretch", on_click=show_page, args=(1,))
+    back.button("◀️", help="Previous page", disabled=current == 1, width="stretch",
+                on_click=show_page, args=(current - 1,))
+    chosen = jump.selectbox("Page", range(1, total + 1), index=current - 1, label_visibility="collapsed",
+                            format_func=lambda n: f"Page {n} of {total}")
+    if chosen != current:
+        show_page(chosen)
+        st.rerun()
+    forward.button("▶️", help="Next page", disabled=current == total, width="stretch", on_click=turn_page)
+
+    note, move = st.columns([3, 2], vertical_alignment="center")
+    note.caption(f"🔒 Your buddy has read to page {state.place}, and no further.")
+    if current != state.place:
+        move.button(f"I've read to page {current}", width="stretch", on_click=set_place)
+
+    paragraphs = (html.escape(p).replace("\n", "<br>") for p in pages[current - 1].split("\n\n"))
+    body = "".join(f'<p dir="auto">{p}</p>' for p in paragraphs)
+    st.markdown(f'<div class="book-reader">{body}</div>', unsafe_allow_html=True)
 
 
 def render_chat_panel():
-    """Render the chat panel."""
+    state = st.session_state
+    engine = get_engine()
     st.markdown('<div class="chat-header">💬 Chat with your Book Buddy</div>', unsafe_allow_html=True)
-    
-    # Check readiness
-    if not st.session_state.rag_engine.is_ollama_available():
-        st.warning("Start Ollama to chat")
+
+    if not engine.is_ollama_available():
+        st.warning("Start Ollama to chat.")
         return
-    
-    if not st.session_state.selected_model:
-        st.warning("Select a model in sidebar")
+    if not state.selected_model:
+        st.warning("Choose a model in the sidebar.")
         return
-    
-    # Chat container
-    chat_container = st.container()
-    
-    with chat_container:
-        # Display messages
-        for message in st.session_state.messages:
-            with st.chat_message(message["role"]):
-                st.markdown(message["content"])
-    
-    # Chat input
-    if prompt := st.chat_input("Ask about what you're reading..."):
-        st.session_state.messages.append({"role": "user", "content": prompt})
-        
-        with chat_container:
-            with st.chat_message("user"):
-                st.markdown(prompt)
-            
-            with st.chat_message("assistant"):
-                placeholder = st.empty()
-                response = ""
-                
-                try:
-                    for chunk in st.session_state.rag_engine.query_stream(
-                        question=prompt,
-                        model=st.session_state.selected_model,
-                        chat_history=st.session_state.messages[:-1]
-                    ):
-                        response += chunk
-                        placeholder.markdown(response + "▌")
-                    
-                    placeholder.markdown(response)
-                except Exception as e:
-                    response = f"Sorry, an error occurred: {str(e)}"
-                    placeholder.markdown(response)
-        
-        st.session_state.messages.append({"role": "assistant", "content": response})
+
+    chat = st.container()
+    for message in state.messages:
+        chat.chat_message(message["role"]).markdown(message["content"])
+
+    question = st.chat_input("Ask about what you've read so far...")
+    if not question:
+        return
+    chat.chat_message("user").markdown(question)
+    try:
+        messages = engine.build_messages(question, state.book_id, state.book_pages, state.place, state.messages)
+        with chat.chat_message("assistant"):
+            reply = st.write_stream(engine.answer(state.selected_model, messages))
+    except Exception as e:
+        st.error(f"Your buddy couldn't answer: {e}")
+        return
+    state.messages += [
+        {"role": "user", "content": question, "place": state.place},
+        {"role": "assistant", "content": reply, "place": state.place},
+    ]
 
 
 def render_welcome():
@@ -488,7 +424,7 @@ def render_welcome():
     
     with col3:
         st.markdown("### 🔒 No Spoilers")
-        st.write("AI only knows what you've read - no plot spoilers ahead")
+        st.write("Later pages are never sent to the AI, so it can't quote what you haven't read")
 
 
 def main():
@@ -499,7 +435,7 @@ def main():
     # Header
     st.markdown('<div class="app-header">📖 Book Buddy</div>', unsafe_allow_html=True)
     
-    if st.session_state.book_loaded:
+    if st.session_state.book_id:
         # Split view: Book reader + Chat
         col_book, col_chat = st.columns([3, 2])
         

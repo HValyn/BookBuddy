@@ -43,41 +43,6 @@ class OllamaClient:
         except requests.exceptions.RequestException:
             return []
     
-    def chat(
-        self,
-        model: str,
-        messages: List[Dict[str, str]],
-        stream: bool = False
-    ) -> str:
-        """
-        Send a chat request to Ollama.
-        
-        Args:
-            model: Model name to use
-            messages: List of message dicts with 'role' and 'content'
-            stream: Whether to stream the response
-            
-        Returns:
-            Assistant's response text
-        """
-        payload = {
-            "model": model,
-            "messages": messages,
-            "stream": stream
-        }
-        
-        try:
-            response = requests.post(
-                f"{self.base_url}/api/chat",
-                json=payload,
-                timeout=120
-            )
-            response.raise_for_status()
-            data = response.json()
-            return data.get('message', {}).get('content', '')
-        except requests.exceptions.RequestException as e:
-            raise ConnectionError(f"Failed to communicate with Ollama: {e}")
-    
     def chat_stream(
         self,
         model: str,
@@ -96,7 +61,9 @@ class OllamaClient:
         payload = {
             "model": model,
             "messages": messages,
-            "stream": True
+            "stream": True,
+            # Ollama's default window can be too small, and it drops text without saying so.
+            "options": {"num_ctx": 8192}
         }
         
         try:

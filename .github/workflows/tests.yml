@@ -1,0 +1,21 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # The tests use a small stand-in for the embedding model, so its large package isn't needed.
+      - run: grep -v sentence-transformers requirements.txt > ci.txt && pip install -r ci.txt pytest
+      - run: python -m pytest

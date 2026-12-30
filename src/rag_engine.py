@@ -1,182 +1,66 @@
-"""
-RAG Engine Module
-Retrieval-Augmented Generation logic for book discussions.
-"""
+"""Builds what the AI is told about the book, and nothing past the reader's place."""
 
-from typing import List, Dict, Optional, Generator
+from typing import Dict, Generator, List
 
-from .vector_store import VectorStore
 from .ollama_client import get_ollama_client
+from .vector_store import VectorStore
 
+SYSTEM_PROMPT = """You are a friendly reading companion. The reader is on page {place} of a book and has not read any further. Below is everything you may use: the page they have just read, and passages from earlier pages that may help.
 
-# System prompt designed to prevent spoilers and stay grounded in the text
-SYSTEM_PROMPT = """You are a helpful book discussion assistant. Your role is to help users understand and discuss the book they are reading.
+Rules:
+1. Use only the text below. If you recognise the book, do not use anything else you know about it, its sequels or its author.
+2. If the text below does not answer the question, say that you can't tell from what they have read so far. Do not guess what happens next, and do not hint that you know.
+3. Mention page numbers when they help the reader find something.
+4. Talk like a well-read friend: clear, warm and brief.
 
-IMPORTANT RULES:
-1. ONLY use information from the provided context passages below. Do not use your general knowledge about the book.
-2. If the context doesn't contain enough information to answer the question, say so clearly.
-3. NEVER reveal plot points, character fates, or events that are NOT in the provided context. This prevents spoilers.
-4. When discussing characters, only mention what is known from the provided passages.
-5. Be engaging and help the reader explore themes, characters, and ideas from the text.
-6. If asked about something not in the context, politely explain that you can only discuss what's in the current reading.
+PAGE {place}, WHICH THE READER HAS JUST READ:
+{current_page}
 
-CONTEXT FROM THE BOOK:
-{context}
+EARLIER PASSAGES:
+{passages}"""
 
-Remember: Stay grounded in the provided context. Do not spoil anything beyond what's shown above."""
+# Repeated beside the question because small models tend to forget rules given earlier.
+REMINDER = """
+
+(I have read to page {place} and no further. Answer only from the text you were given. If the answer isn't there, just say you can't tell yet.)"""
+
+HISTORY_LIMIT = 20
 
 
 class RAGEngine:
-    """RAG engine for book-grounded conversations."""
-    
-    def __init__(
-        self,
-        vector_store: Optional[VectorStore] = None,
-        ollama_url: str = "http://localhost:11434"
-    ):
-        """
-        Initialize the RAG engine.
-        
-        Args:
-            vector_store: VectorStore instance (creates new if None)
-            ollama_url: Ollama API URL
-        """
-        self.vector_store = vector_store or VectorStore()
+    def __init__(self, vector_store: VectorStore, ollama_url: str = "http://localhost:11434"):
+        self.vector_store = vector_store
         self.ollama_client = get_ollama_client(ollama_url)
-        self.current_book: Optional[str] = None
-    
-    def set_book(self, book_name: str) -> None:
-        """Set the current book for queries."""
-        self.current_book = book_name
-    
-    def _build_context(self, query: str, n_chunks: int = 5) -> str:
-        """
-        Retrieve relevant chunks and build context string.
-        
-        Args:
-            query: User's question
-            n_chunks: Number of chunks to retrieve
-            
-        Returns:
-            Formatted context string
-        """
-        if not self.current_book:
-            return ""
-        
-        chunks = self.vector_store.similarity_search(
-            query=query,
-            book_name=self.current_book,
-            n_results=n_chunks
-        )
-        
-        if not chunks:
-            return "No relevant passages found in the book."
-        
-        context_parts = []
-        for i, chunk in enumerate(chunks, 1):
-            context_parts.append(f"[Passage {i}]\n{chunk['text']}")
-        
-        return "\n\n".join(context_parts)
-    
-    def _build_messages(
-        self,
-        query: str,
-        chat_history: List[Dict[str, str]],
-        context: str
+
+    def build_messages(
+        self, question: str, book_id: str, pages: List[str], place: int, history: List[Dict]
     ) -> List[Dict[str, str]]:
-        """Build the message list for the LLM."""
-        system_message = SYSTEM_PROMPT.format(context=context)
-        
-        messages = [{"role": "system", "content": system_message}]
-        
-        # Add chat history (limit to last 10 exchanges to manage context)
-        history_limit = 20  # 10 exchanges = 20 messages
-        recent_history = chat_history[-history_limit:] if chat_history else []
-        messages.extend(recent_history)
-        
-        # Add current query
-        messages.append({"role": "user", "content": query})
-        
-        return messages
-    
-    def query(
-        self,
-        question: str,
-        model: str,
-        chat_history: List[Dict[str, str]] = None,
-        n_chunks: int = 5
-    ) -> str:
+        """Everything that will be sent to the model. `place` is the last page read, from 1.
+
+        Each history message carries the `place` it was written at. Messages from further on are left
+        out, because after moving back they could give away what comes later.
         """
-        Answer a question about the book using RAG.
-        
-        Args:
-            question: User's question
-            model: Ollama model to use
-            chat_history: Previous conversation messages
-            n_chunks: Number of context chunks to retrieve
-            
-        Returns:
-            Model's response
-        """
-        if not self.current_book:
-            return "Please upload a book first before asking questions."
-        
-        # Retrieve relevant context
-        context = self._build_context(question, n_chunks)
-        
-        # Build messages
-        messages = self._build_messages(
-            query=question,
-            chat_history=chat_history or [],
-            context=context
+        earlier = [m for m in history if m["place"] <= place][-HISTORY_LIMIT:]
+        # A follow-up like "and why?" means little by itself, so search with the last question too.
+        asked = [m["content"] for m in earlier if m["role"] == "user"][-1:] + [question]
+        found = self.vector_store.search("\n".join(asked), book_id, up_to_page=place)
+        passages = sorted((p for p in found if p["page"] != place), key=lambda p: p["page"])
+        system = SYSTEM_PROMPT.format(
+            place=place,
+            current_page=pages[place - 1],
+            passages="\n\n".join(f"[Page {p['page']}]\n{p['text']}" for p in passages) or "(none)",
         )
-        
-        # Get response from Ollama
-        response = self.ollama_client.chat(model=model, messages=messages)
-        
-        return response
-    
-    def query_stream(
-        self,
-        question: str,
-        model: str,
-        chat_history: List[Dict[str, str]] = None,
-        n_chunks: int = 5
-    ) -> Generator[str, None, None]:
-        """
-        Stream answer to a question about the book using RAG.
-        
-        Args:
-            question: User's question
-            model: Ollama model to use
-            chat_history: Previous conversation messages
-            n_chunks: Number of context chunks to retrieve
-            
-        Yields:
-            Response text chunks
-        """
-        if not self.current_book:
-            yield "Please upload a book first before asking questions."
-            return
-        
-        # Retrieve relevant context
-        context = self._build_context(question, n_chunks)
-        
-        # Build messages
-        messages = self._build_messages(
-            query=question,
-            chat_history=chat_history or [],
-            context=context
-        )
-        
-        # Stream response from Ollama
-        for chunk in self.ollama_client.chat_stream(model=model, messages=messages):
-            yield chunk
-    
+        return [
+            {"role": "system", "content": system},
+            *({"role": m["role"], "content": m["content"]} for m in earlier),
+            {"role": "user", "content": question + REMINDER.format(place=place)},
+        ]
+
+    def answer(self, model: str, messages: List[Dict[str, str]]) -> Generator[str, None, None]:
+        yield from self.ollama_client.chat_stream(model=model, messages=messages)
+
     def get_available_models(self) -> List[str]:
-        """Get list of available Ollama models."""
         return self.ollama_client.list_models()
-    
+
     def is_ollama_available(self) -> bool:
-        """Check if Ollama is running."""
         return self.ollama_client.is_available()
